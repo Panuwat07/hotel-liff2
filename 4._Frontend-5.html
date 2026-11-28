@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Admin</title>
+  <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="container">
+  <div id="loginBox" class="card">
+    <h2>เข้าสู่ระบบแอดมิน</h2>
+    <input type="password" id="pw" placeholder="รหัสผ่าน">
+    <button class="btn" id="loginBtn">เข้าสู่ระบบ</button>
+  </div>
+
+  <div id="app" class="hidden">
+    <div class="row" style="margin-bottom:14px">
+      <button class="btn" id="tabRooms">ห้องพัก</button>
+      <button class="btn outline" id="tabBookings">รายการจอง</button>
+    </div>
+    <div id="roomsView"></div>
+    <div id="bookingsView" class="hidden">
+      <button class="btn outline" id="scanBtn" style="margin-top:0;margin-bottom:14px">สแกน QR เช็คอิน</button>
+      <div id="bookingList"></div>
+    </div>
+  </div>
+</div>
+
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script src="js/common.js"></script>
+<script>
+let PW = sessionStorage.getItem('adminPw') || '';
+let rooms = [];
+const admin = (action, data = {}) => apiPost(action, { ...data, password: PW });
+
+initLiff();
+if (PW) start();
+
+$('loginBtn').onclick = async () => {
+  PW = $('pw').value;
+  showLoading(true);
+  try { await admin('adminLogin'); sessionStorage.setItem('adminPw', PW); start(); }
+  catch (e) { alert(e.message); }
+  showLoading(false);
+};
+
+function start() { $('loginBox').classList.add('hidden'); $('app').classList.remove('hidden'); loadRooms(); }
+
+function switchTab(isRooms) {
+  $('roomsView').classList.toggle('hidden', !isRooms);
+  $('bookingsView').classList.toggle('hidden', isRooms);
+  $('tabRooms').classList.toggle('outline', !isRooms);
+  $('tabBookings').classList.toggle('outline', isRooms);
+  isRooms ? loadRooms() : loadBookings();
+}
+$('tabRooms').onclick = () => switchTab(true);
+$('tabBookings').onclick = () => switchTab(false);
+
+/* ---------- จัดการห้องพัก ---------- */
+async function loadRooms() {
+  showLoading(true);
+  try {
+    rooms = (await apiGet('availability')).rooms;
+    $('roomsView').innerHTML = rooms.map((r, i) => `
+      <div class="card">
+        <h3>${esc(r.id)} <span class="badge green">ว่างคืนนี้ ${r.available} ห้อง</span></h3>
+        <label>ชื่อประเภทห้อง</label><input data-f="name" value="${esc(r.name)}">
+        <div class="row">
+          <div><label>ราคา/คืน</label><input data-f="price" type="number" min="0" value="${r.price}"></div>
+          <div><label>จำนวนห้อง</label><input data-f="total_rooms" type="number" min="0" value="${r.total_rooms}"></div>
+          <div><label>รับได้ (ท่าน)</label><input data-f="max_guests" type="number" min="1" value="${r.max_guests}"></div>
+        </div>
+        <label>รายละเอียด</label><textarea data-f="description" rows="2">${esc(r.description)}</textarea>
+        <label>รูปภาพ (ใช้ในสไลด์โชว์หน้าแรก)</label>
+        <div class="thumbs" id="thumbs${i}"></div>
+        <input type="file" accept="image/*" multiple onchange="addImages(${i}, this)">
+        <button class="btn" onclick="saveRoom(${i}, this)">บันทึก</button>
+      </div>`).join('');
+    rooms.forEach((_, i) => renderThumbs(i));
+  } catch (e) { alert(e.message); }
+  showLoading(false);
+}
+
+function renderThumbs(i) {
+  $('thumbs' + i).innerHTML = rooms[i].images.map((src, k) => `
+    <div class="thumb"><img src="${esc(src)}"><button onclick="removeImage(${i},${k})">×</button></div>`).join('')
+    || '<p class="muted">ยังไม่มีรูป</p>';
+}
+
+async function addImages(i, input) {
+  showLoading(true, 'กำลังอัปโหลดรูป...');
+  try {
+    for (const f of input.files) {
+      const { url } = await admin('uploadImage', { image: await compressImage(f, 1600) });
+      rooms[i].images.push(url);
+    }
+    renderThumbs(i);
+    alert('อัปโหลดแล้ว กด "บันทึก" เพื่อยืนยัน');
+  } catch (e) { alert(e.message); }
+  input.value = '';
+  showLoading(false);
+}
+
+function removeImage(i, k) { rooms[i].images.splice(k, 1); renderThumbs(i); }
+
+async function saveRoom(i, btn) {
+  const room = { ...rooms[i] };
+  btn.closest('.card').querySelectorAll('[data-f]').forEach(el => room[el.dataset.f] = el.value);
+  showLoading(true, 'กำลังบันทึก...');
+  try { await admin('updateRoom', { room }); alert('บันทึกเรียบร้อย'); await loadRooms(); }
+  catch (e) { alert(e.message); showLoading(false); }
+}
+
+/* ---------- รายการจอง ---------- */
+async function loadBookings() {
+  showLoading(true);
+  try {
+    const list = await admin('listBookings');
+    $('bookingList').innerHTML = list.map(b => `
+      <div class="card">
+        <div style="display:flex;justify-content:space-between"><b>${b.code}</b>${badge(STATUS, b.status)}</div>
+        <div>${esc(b.name)} · ${esc(b.phone)}</div>
+        <div class="muted">${esc(b.roomName)} | ${thDate(b.checkIn)} - ${thDate(b.checkOut)} | ${baht(b.amount)}</div>
+        <div style="margin:6px 0">
+          ${badge(PAY, b.payStatus)}
+          ${b.slipUrl ? `<a href="${esc(b.slipUrl)}" target="_blank">ดูสลิป</a>` : ''}
+          ${b.receiptType === 'paper' ? '<span class="badge yellow">ขอใบเสร็จกระดาษ</span>' : ''}
+          ${b.receiptType === 'email' ? `<span class="badge">${b.receiptSent ? 'ส่งใบเสร็จแล้ว' : 'รอส่งใบเสร็จอีเมล'}</span>` : ''}
+        </div>
+        <div class="row">${actions(b)}</div>
+      </div>`).join('') || '<p class="muted">ยังไม่มีการจอง</p>';
+  } catch (e) { alert(e.message); }
+  showLoading(false);
+}
+
+function actions(b) {
+  const btn = (label, data) =>
+    `<button class="btn small" onclick='setStatus(${JSON.stringify({ code: b.code, ...data })})'>${label}</button>`;
+  const a = [];
+  if (b.payStatus !== 'paid' && ['confirmed', 'checked_in', 'checked_out'].includes(b.status))
+    a.push(btn('ยืนยันรับเงิน', { pay_status: 'paid' }));
+  if (b.status === 'confirmed') a.push(btn('เช็คอิน', { status: 'checked_in' }));
+  if (b.status === 'checked_in') a.push(btn('เช็คเอาท์', { status: 'checked_out' }));
+  if (['confirmed', 'pending_payment'].includes(b.status)) a.push(btn('ยกเลิก', { status: 'cancelled' }));
+  return a.join('');
+}
+
+async function setStatus(data) {
+  if (!confirm('ยืนยันการทำรายการ?')) return;
+  showLoading(true);
+  try { await admin('updateBooking', data); await loadBookings(); }
+  catch (e) { alert(e.message); showLoading(false); }
+}
+
+/* ---------- สแกน QR เช็คอิน (ผ่านแอป LINE) ---------- */
+$('scanBtn').onclick = async () => {
+  try {
+    const { value } = await liff.scanCodeV2();
+    if (!value) return;
+    const b = await apiGet('booking', { code: value.trim() });
+    const info = `${b.code}\n${b.name}\n${b.roomName}\n${b.checkIn} ถึง ${b.checkOut}\nการชำระ: ${PAY[b.payStatus]?.[0] || b.payStatus}`;
+    if (b.status !== 'confirmed') return alert(info + `\n\nไม่สามารถเช็คอินได้ (สถานะ: ${STATUS[b.status]?.[0]})`);
+    if (b.payStatus !== 'paid') alert('ลูกค้ายังไม่ได้ชำระเงินหรือยังไม่ได้ตรวจสลิป กรุณาตรวจสอบก่อน');
+    if (confirm(info + '\n\nยืนยันเช็คอิน?')) {
+      await admin('updateBooking', { code: b.code, status: 'checked_in' });
+      alert('เช็คอินเรียบร้อย');
+      loadBookings();
+    }
+  } catch (e) { alert(e.message); }
+};
+</script>
+</body>
+</html>

@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ชำระเงิน</title>
+  <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="container">
+  <h2>ชำระเงิน</h2>
+  <div class="card summary" id="summary"></div>
+
+  <div class="card">
+    <b>เลือกวิธีชำระเงิน</b>
+    <label class="option"><input type="radio" name="method" value="transfer" checked> โอนเงิน / สแกน PromptPay</label>
+    <label class="option"><input type="radio" name="method" value="hotel"> ชำระที่โรงแรมเมื่อเช็คอิน</label>
+
+    <div id="transferBox" class="center">
+      <p class="muted">สแกน QR ด้วยแอปธนาคาร ระบบใส่ยอดเงินให้อัตโนมัติ<br>(แคปหน้าจอแล้วเลือกสแกนจากรูปได้)</p>
+      <div id="ppqr" style="display:inline-block;padding:8px;background:#fff"></div>
+      <div class="total" id="ppAmount"></div>
+      <label style="text-align:left">แนบสลิปการโอนเงิน</label>
+      <input type="file" id="slip" accept="image/*">
+      <img id="slipPreview" class="hidden" style="max-width:100%;margin-top:10px;border-radius:10px">
+    </div>
+
+    <div id="hotelBox" class="hidden">
+      <p class="muted">ระบบจะสำรองห้องให้ กรุณาชำระ <b id="hotelAmount"></b> ที่เคาน์เตอร์ในวันเช็คอิน</p>
+    </div>
+
+    <p class="muted center">กรุณาทำรายการภายใน <b id="countdown">--:--</b> นาที</p>
+    <button class="btn" id="payBtn">ยืนยันการชำระเงิน</button>
+  </div>
+</div>
+
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+<script src="js/common.js"></script>
+<script>
+const code = qs('code');
+let booking, slipData = null;
+const method = () => document.querySelector('input[name=method]:checked').value;
+
+(async () => {
+  await initLiff();
+  showLoading(true);
+  try {
+    booking = await apiGet('booking', { code });
+    if (booking.status === 'expired') { alert('การจองหมดเวลาชำระเงิน กรุณาจองใหม่'); return location.replace('booking.html'); }
+    if (booking.status !== 'pending_payment') return location.replace('success.html?code=' + code);
+
+    $('summary').innerHTML = `
+      <div><span>รหัสการจอง</span><b>${booking.code}</b></div>
+      <div><span>ชื่อผู้จอง</span><span>${esc(booking.name)}</span></div>
+      <div><span>ห้อง</span><span>${esc(booking.roomName)}</span></div>
+      <div><span>วันที่</span><span>${thDate(booking.checkIn)} - ${thDate(booking.checkOut)}</span></div>
+      <div><span>จำนวน</span><span>${booking.nights} คืน / ${booking.guests} ท่าน</span></div>
+      <div><span>ยอดที่ต้องชำระ</span><span class="total">${baht(booking.amount)}</span></div>`;
+
+    // เงื่อนไขที่ 1: QR PromptPay ที่ระบุยอดเงินตามที่ลูกค้าต้องจ่าย
+    new QRCode($('ppqr'), { text: promptPayPayload(booking.promptpay, booking.amount), width: 220, height: 220 });
+    $('ppAmount').textContent = baht(booking.amount);
+    $('hotelAmount').textContent = baht(booking.amount);
+    startCountdown(booking.expiresAt);
+  } catch (e) { alert(e.message); }
+  showLoading(false);
+})();
+
+document.querySelectorAll('input[name=method]').forEach(r => r.addEventListener('change', () => {
+  const isTransfer = method() === 'transfer';
+  $('transferBox').classList.toggle('hidden', !isTransfer);
+  $('hotelBox').classList.toggle('hidden', isTransfer);
+}));
+
+$('slip').addEventListener('change', async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  slipData = await compressImage(f);
+  $('slipPreview').src = slipData;
+  $('slipPreview').classList.remove('hidden');
+});
+
+function startCountdown(expiresAt) {
+  const timer = setInterval(tick, 1000);
+  function tick() {
+    const s = Math.max(0, Math.floor((expiresAt - Date.now()) / 1000));
+    $('countdown').textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+    if (s === 0) {
+      clearInterval(timer);
+      $('payBtn').disabled = true;
+      alert('หมดเวลาชำระเงิน กรุณาจองใหม่');
+      location.href = 'booking.html';
+    }
+  }
+  tick();
+}
+
+$('payBtn').addEventListener('click', async () => {
+  if (method() === 'transfer' && !slipData) return alert('กรุณาแนบสลิปการโอนเงิน');
+  showLoading(true, 'กำลังยืนยันการชำระเงิน...');
+  try {
+    await apiPost('submitPayment', { code, method: method(), slip: method() === 'transfer' ? slipData : '' });
+    location.replace('success.html?code=' + code);
+  } catch (e) { showLoading(false); alert(e.message); }
+});
+</script>
+</body>
+</html>

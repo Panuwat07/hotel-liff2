@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>การจองของคุณ</title>
+  <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="container">
+  <div class="card center">
+    <h2 style="color:var(--primary)">จองสำเร็จ</h2>
+    <p class="muted">แสดง QR Code นี้ที่เคาน์เตอร์เพื่อเช็คอิน</p>
+    <div id="qr" style="display:inline-block;padding:10px;background:#fff"></div>
+    <h3 id="code"></h3>
+    <div id="badges"></div>
+  </div>
+
+  <div class="card summary" id="detail"></div>
+
+  <div class="card" id="receiptCard">
+    <b>ขอใบเสร็จรับเงิน</b>
+    <label class="option"><input type="radio" name="rtype" value="email" checked> ส่งทางอีเมล (ไฟล์ PDF)</label>
+    <label class="option"><input type="radio" name="rtype" value="paper"> รับเป็นกระดาษที่เคาน์เตอร์</label>
+    <div id="emailBox"><label>อีเมล</label><input type="email" id="email" placeholder="you@example.com"></div>
+    <button class="btn outline" id="receiptBtn">ขอใบเสร็จรับเงิน</button>
+    <p id="receiptMsg" class="muted"></p>
+  </div>
+
+  <button class="btn" onclick="closeApp()">ปิดหน้าต่าง</button>
+</div>
+
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+<script src="js/common.js"></script>
+<script>
+const code = qs('code');
+
+(async () => {
+  await initLiff();
+  try { const t = liff.getDecodedIDToken(); if (t?.email) $('email').value = t.email; } catch (e) {}
+  showLoading(true);
+  try {
+    const b = await apiGet('booking', { code });
+    if (b.status === 'pending_payment') return location.replace('payment.html?code=' + code);
+
+    new QRCode($('qr'), { text: b.code, width: 200, height: 200 });   // QR สำหรับเช็คอิน
+    $('code').textContent = b.code;
+    $('badges').innerHTML = badge(STATUS, b.status) + ' ' + badge(PAY, b.payStatus);
+    $('detail').innerHTML = `
+      <div><span>ชื่อผู้จอง</span><span>${esc(b.name)}</span></div>
+      <div><span>เบอร์โทร</span><span>${esc(b.phone)}</span></div>
+      <div><span>ห้อง</span><span>${esc(b.roomName)}</span></div>
+      <div><span>เช็คอิน</span><span>${thDate(b.checkIn)} (14:00 น.)</span></div>
+      <div><span>เช็คเอาท์</span><span>${thDate(b.checkOut)} (12:00 น.)</span></div>
+      <div><span>จำนวน</span><span>${b.nights} คืน / ${b.guests} ท่าน</span></div>
+      <div><span>วิธีชำระ</span><span>${b.payMethod === 'transfer' ? 'โอนเงิน' : 'ชำระที่โรงแรม'}</span></div>
+      <div><span>ยอดรวม</span><span class="total">${baht(b.amount)}</span></div>`;
+
+    if (['cancelled', 'expired'].includes(b.status)) $('receiptCard').classList.add('hidden');
+    if (b.receiptType === 'paper') $('receiptMsg').textContent = 'คุณขอใบเสร็จแบบกระดาษไว้แล้ว รับได้ที่เคาน์เตอร์';
+    if (b.receiptType === 'email') $('receiptMsg').textContent = b.receiptSent
+      ? `ส่งใบเสร็จไปที่ ${b.receiptEmail} แล้ว` : `ระบบจะส่งใบเสร็จไปที่ ${b.receiptEmail} เมื่อยืนยันการชำระเงิน`;
+  } catch (e) { alert(e.message); }
+  showLoading(false);
+})();
+
+document.querySelectorAll('input[name=rtype]').forEach(r => r.addEventListener('change', () =>
+  $('emailBox').classList.toggle('hidden', r.value !== 'email' || !r.checked)));
+
+$('receiptBtn').addEventListener('click', async () => {
+  const type = document.querySelector('input[name=rtype]:checked').value;
+  const email = $('email').value.trim();
+  if (type === 'email' && !email) return alert('กรุณากรอกอีเมล');
+  showLoading(true, 'กำลังส่งคำขอ...');
+  try {
+    const r = await apiPost('requestReceipt', { code, type, email });
+    $('receiptMsg').textContent = type === 'paper'
+      ? 'รับใบเสร็จได้ที่เคาน์เตอร์ในวันเช็คเอาท์'
+      : r.sent ? `ส่งใบเสร็จไปที่ ${email} เรียบร้อยแล้ว`
+               : `ระบบจะส่งใบเสร็จไปที่ ${email} ทันทีที่ยืนยันการชำระเงิน`;
+  } catch (e) { alert(e.message); }
+  showLoading(false);
+});
+</script>
+</body>
+</html>

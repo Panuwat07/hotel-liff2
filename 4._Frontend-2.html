@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>จองห้องพัก</title>
+  <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="container">
+  <h2>จองห้องพัก</h2>
+  <form id="form" class="card">
+    <label>ชื่อ-นามสกุล</label><input id="name" required>
+    <label>เบอร์โทรศัพท์</label><input id="phone" type="tel" pattern="0[0-9]{8,9}" placeholder="0812345678" required>
+    <div class="row">
+      <div><label>วันที่เข้าพัก</label><input id="checkIn" type="date" required></div>
+      <div><label>วันที่ออก</label><input id="checkOut" type="date" required></div>
+    </div>
+    <label>ประเภทห้องพัก</label><select id="roomType" required></select>
+    <label>จำนวนผู้เข้าพัก</label><select id="guests"></select>
+    <div class="card summary" id="summary" style="background:#f9fafb;margin:16px 0 0"></div>
+    <button class="btn" id="submitBtn">ยืนยันการจอง</button>
+  </form>
+</div>
+
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script src="js/common.js"></script>
+<script>
+let rooms = [], profile = null;
+
+(async () => {
+  profile = await initLiff();
+  if (profile) $('name').value = profile.displayName;
+  $('checkIn').min = todayStr();
+  $('checkIn').value = todayStr();
+  $('checkOut').value = todayStr(1);
+  await loadAvailability(qs('type'));
+})();
+
+async function loadAvailability(preferType) {
+  $('checkOut').min = addDays($('checkIn').value, 1);
+  if ($('checkOut').value < $('checkOut').min) $('checkOut').value = $('checkOut').min;
+  showLoading(true);
+  try {
+    const data = await apiGet('availability', { checkIn: $('checkIn').value, checkOut: $('checkOut').value });
+    rooms = data.rooms;
+    const current = preferType || $('roomType').value;
+    $('roomType').innerHTML = rooms.map(r => `
+      <option value="${esc(r.id)}" ${r.available < 1 ? 'disabled' : ''}>
+        ${esc(r.name)} - ${baht(r.price)}/คืน ${r.available < 1 ? '(เต็ม)' : `(ว่าง ${r.available} ห้อง)`}
+      </option>`).join('');
+    const pick = rooms.find(r => r.id === current && r.available > 0) || rooms.find(r => r.available > 0);
+    if (pick) $('roomType').value = pick.id;
+    updateSummary();
+  } catch (e) { alert(e.message); }
+  showLoading(false);
+}
+
+function updateSummary() {
+  const r = rooms.find(x => x.id === $('roomType').value && x.available > 0);
+  const n = nightsBetween($('checkIn').value, $('checkOut').value);
+  $('submitBtn').disabled = !r;
+  if (!r) { $('summary').innerHTML = '<div>ห้องเต็มทุกประเภทในช่วงวันที่เลือก</div>'; return; }
+  const g = $('guests').value || 1;
+  $('guests').innerHTML = Array.from({ length: r.max_guests }, (_, i) => `<option>${i + 1}</option>`).join('');
+  $('guests').value = Math.min(g, r.max_guests);
+  $('summary').innerHTML = `
+    <div><span>${esc(r.name)}</span><span>${baht(r.price)} × ${n} คืน</span></div>
+    <div><span>ยอดรวม</span><span class="total">${baht(r.price * n)}</span></div>`;
+}
+
+$('checkIn').addEventListener('change', () => loadAvailability());
+$('checkOut').addEventListener('change', () => loadAvailability());
+$('roomType').addEventListener('change', updateSummary);
+
+$('form').addEventListener('submit', async e => {
+  e.preventDefault();
+  showLoading(true, 'กำลังบันทึกการจอง...');
+  try {
+    const { code } = await apiPost('createBooking', {
+      name: $('name').value.trim(), phone: $('phone').value.trim(),
+      checkIn: $('checkIn').value, checkOut: $('checkOut').value,
+      roomType: $('roomType').value, guests: $('guests').value,
+      userId: profile?.userId || ''
+    });
+    location.href = 'payment.html?code=' + code;
+  } catch (err) { showLoading(false); alert(err.message); }
+});
+</script>
+</body>
+</html>
