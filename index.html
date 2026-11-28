@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>จองห้องพัก</title>
+  <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="container">
+  <h1 id="hotelName">ยินดีต้อนรับ</h1>
+  <div class="slider" id="slider"><div class="slides" id="slides"></div><div class="dots" id="dots"></div></div>
+  <h3 style="margin-top:20px">ประเภทห้องพัก</h3>
+  <div id="roomList"></div>
+  <a href="booking.html" class="btn">จองห้องพัก</a>
+</div>
+
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script src="js/common.js"></script>
+<script>
+(async () => {
+  showLoading(true);
+  initLiff();
+  try {
+    const data = await apiGet('availability');
+    $('hotelName').textContent = data.hotelName;
+    renderSlider(data.rooms);
+    renderRooms(data.rooms);
+  } catch (e) { alert(e.message); }
+  showLoading(false);
+})();
+
+function renderSlider(rooms) {
+  const slides = rooms.flatMap(r => r.images.map(img => ({ img, r })));
+  if (!slides.length) return;
+  $('slides').innerHTML = slides.map(s => `
+    <div class="slide"><img src="${esc(s.img)}" alt="${esc(s.r.name)}">
+      <div class="cap"><b>${esc(s.r.name)}</b><br>${baht(s.r.price)} / คืน</div></div>`).join('');
+  $('dots').innerHTML = slides.map(() => '<span></span>').join('');
+
+  let i = 0;
+  const go = n => {
+    i = (n + slides.length) % slides.length;
+    $('slides').style.transform = `translateX(-${i * 100}%)`;
+    [...$('dots').children].forEach((d, k) => d.classList.toggle('active', k === i));
+  };
+  go(0);
+  setInterval(() => go(i + 1), 4000);
+
+  let x0 = null;
+  $('slider').addEventListener('touchstart', e => x0 = e.touches[0].clientX);
+  $('slider').addEventListener('touchend', e => {
+    if (x0 === null) return;
+    const dx = e.changedTouches[0].clientX - x0;
+    if (Math.abs(dx) > 40) go(i + (dx < 0 ? 1 : -1));
+    x0 = null;
+  });
+}
+
+function renderRooms(rooms) {
+  $('roomList').innerHTML = rooms.map(r => `
+    <div class="card room">
+      <img src="${esc(r.images[0] || '')}" alt="">
+      <div style="flex:1">
+        <b>${esc(r.name)}</b>
+        <div class="muted">สูงสุด ${r.max_guests} ท่าน · ว่างคืนนี้ ${r.available}/${r.total_rooms} ห้อง</div>
+        <div class="total" style="font-size:16px">${baht(r.price)} / คืน</div>
+      </div>
+      <a href="booking.html?type=${encodeURIComponent(r.id)}" class="badge green" style="text-decoration:none;padding:6px 12px">จอง</a>
+    </div>`).join('');
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Admin</title>
+  <link href="https://fonts.googleapis.com/css2?family=Prompt:wght@400;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="container">
+  <div id="loginBox" class="card">
+    <h2>เข้าสู่ระบบแอดมิน</h2>
+    <input type="password" id="pw" placeholder="รหัสผ่าน">
+    <button class="btn" id="loginBtn">เข้าสู่ระบบ</button>
+  </div>
+
+  <div id="app" class="hidden">
+    <div class="row" style="margin-bottom:14px">
+      <button class="btn" id="tabRooms">ห้องพัก</button>
+      <button class="btn outline" id="tabBookings">รายการจอง</button>
+    </div>
+    <div id="roomsView"></div>
+    <div id="bookingsView" class="hidden">
+      <button class="btn outline" id="scanBtn" style="margin-top:0;margin-bottom:14px">สแกน QR เช็คอิน</button>
+      <div id="bookingList"></div>
+    </div>
+  </div>
+</div>
+
+<dialog id="dlg" style="border:0;border-radius:14px;width:90%;max-width:400px"><form method="dialog" id="dlgForm"></form></dialog>
+<iframe id="printFrame" style="display:none"></iframe>
+
+<script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+<script src="js/common.js"></script>
+<script>
+let PW = sessionStorage.getItem('adminPw') || '';
+let rooms = [];
+const admin = (action, data = {}) => apiPost(action, { ...data, password: PW });
+
+initLiff();
+if (PW) start();
+
+$('loginBtn').onclick = async () => {
+  PW = $('pw').value;
+  showLoading(true);
+  try { await admin('adminLogin'); sessionStorage.setItem('adminPw', PW); start(); }
+  catch (e) { alert(e.message); }
+  showLoading(false);
+};
+
+function start() { $('loginBox').classList.add('hidden'); $('app').classList.remove('hidden'); loadRooms(); }
+
+function switchTab(isRooms) {
+  $('roomsView').classList.toggle('hidden', !isRooms);
+  $('bookingsView').classList.toggle('hidden', isRooms);
+  $('tabRooms').classList.toggle('outline', !isRooms);
+  $('tabBookings').classList.toggle('outline', isRooms);
+  isRooms ? loadRooms() : loadBookings();
+}
+$('tabRooms').onclick = () => switchTab(true);
+$('tabBookings').onclick = () => switchTab(false);
+
+async function loadRooms() {
+  showLoading(true);
+  try {
+    rooms = (await apiGet('availability')).rooms;
+    $('roomsView').innerHTML = rooms.map((r, i) => `
+      <div class="card">
+        <h3>${esc(r.id)} <span class="badge green">ว่างคืนนี้ ${r.available} ห้อง</span></h3>
+        <label>ชื่อประเภทห้อง</label><input data-f="name" value="${esc(r.name)}">
+        <div class="row">
+          <div><label>ราคา/คืน</label><input data-f="price" type="number" min="0" value="${r.price}"></div>
+          <div><label>จำนวนห้อง</label><input data-f="total_rooms" type="number" min="0" value="${r.total_rooms}"></div>
+          <div><label>รับได้ (ท่าน)</label><input data-f="max_guests" type="number" min="1" value="${r.max_guests}"></div>
+        </div>
+        <label>รายละเอียด</label><textarea data-f="description" rows="2">${esc(r.description)}</textarea>
+        <label>รูปภาพ (ใช้ในสไลด์โชว์หน้าแรก)</label>
+        <div class="thumbs" id="thumbs${i}"></div>
+        <input type="file" accept="image/*" multiple onchange="addImages(${i}, this)">
+        <button class="btn" onclick="saveRoom(${i}, this)">บันทึก</button>
+      </div>`).join('');
+    rooms.forEach((_, i) => renderThumbs(i));
+  } catch (e) { alert(e.message); }
+  showLoading(false);
+}
+
+function renderThumbs(i) {
+  $('thumbs' + i).innerHTML = rooms[i].images.map((src, k) => `
+    <div class="thumb"><img src="${esc(src)}"><button onclick="removeImage(${i},${k})">×</button></div>`).join('')
+    || '<p class="muted">ยังไม่มีรูป</p>';
+}
+
+async function addImages(i, input) {
+  showLoading(true, 'กำลังอัปโหลดรูป...');
+  try {
+    for (const f of input.files) {
+      const { url } = await admin('uploadImage', { image: await compressImage(f, 1600) });
+      rooms[i].images.push(url);
+    }
+    renderThumbs(i);
+    alert('อัปโหลดแล้ว กด "บันทึก" เพื่อยืนยัน');
+  } catch (e) { alert(e.message); }
+  input.value = '';
+  showLoading(false);
+}
+
+function removeImage(i, k) { rooms[i].images.splice(k, 1); renderThumbs(i); }
+
+async function saveRoom(i, btn) {
+  const room = { ...rooms[i] };
+  btn.closest('.card').querySelectorAll('[data-f]').forEach(el => room[el.dataset.f] = el.value);
+  showLoading(true, 'กำลังบันทึก...');
+  try { await admin('updateRoom', { room }); alert('บันทึกเรียบร้อย'); await loadRooms(); }
+  catch (e) { alert(e.message); showLoading(false); }
+}
+
+async function loadBookings() {
+  showLoading(true);
+  try {
+    const list = await admin('listBookings');
+    $('bookingList').innerHTML = list.map(b => `
+      <div class="card">
+        <div style="display:flex;justify-content:space-between"><b>${b.code}</b>${badge(STATUS, b.status)}</div>
+        <div>${esc(b.name)} · ${esc(b.phone)}</div>
+        <div class="muted">${esc(b.roomName)} | ${thDate(b.checkIn)} - ${thDate(b.checkOut)} | ${baht(b.amount)}</div>
+        <div style="margin:6px 0">
+          ${badge(PAY, b.payStatus)}
+          ${b.slipUrl ? `<a href="${esc(b.slipUrl)}" target="_blank">ดูสลิป</a>` : ''}
+          ${b.receiptNo ? `<span class="badge green">ใบเสร็จ ${esc(b.receiptNo)}</span>` : (b.payMethod === 'hotel' ? '<span class="badge">ออกใบเสร็จที่เคาน์เตอร์</span>' : '')}
+        </div>
+        <div class="row">${actions(b)}</div>
+      </div>`).join('') || '<p class="muted">ยังไม่มีการจอง</p>';
+  } catch (e) { alert(e.message); }
+  showLoading(false);
+}
+
+function actions(b) {
+  const btn = (label, fn) => `<button class="btn small" onclick='${fn}'>${label}</button>`;
+  const arg = JSON.stringify(b).replace(/'/g, '&#39;');
+  const a = [];
+  const active = ['confirmed', 'checked_in', 'checked_out'].includes(b.status);
+
+  if (active && b.payStatus !== 'paid') {
+    a.push(b.payMethod === 'hotel'
+      ? btn('รับเงินที่เคาน์เตอร์', `receiveAtCounter(${arg})`)
+      : btn('ยืนยันรับเงิน', `setStatus(${JSON.stringify({ code: b.code, pay_status: 'paid' })})`));
+  }
+  if (active && b.payStatus === 'paid')
+    a.push(btn(b.receiptNo ? 'พิมพ์/ส่งซ้ำ (สำเนา)' : 'ออกใบเสร็จ', `openReceiptDialog(${arg})`));
+  if (b.status === 'confirmed') a.push(btn('เช็คอิน', `setStatus(${JSON.stringify({ code: b.code, status: 'checked_in' })})`));
+  if (b.status === 'checked_in') a.push(btn('เช็คเอาท์', `setStatus(${JSON.stringify({ code: b.code, status: 'checked_out' })})`));
+  if (['confirmed', 'pending_payment'].includes(b.status) && !b.receiptNo)
+    a.push(btn('ยกเลิก', `setStatus(${JSON.stringify({ code: b.code, status: 'cancelled' })})`));
+  return a.join('');
+}
+
+function openDialog(html, onSubmit) {
+  $('dlgForm').innerHTML = html + `
+    <div class="row"><button class="btn outline" value="cancel">ยกเลิก</button>
+    <button class="btn" value="ok">ตกลง</button></div>`;
+  $('dlg').onclose = () => { if ($('dlg').returnValue === 'ok') onSubmit(new FormData($('dlgForm'))); };
+  $('dlg').showModal();
+}
+
+function receiveAtCounter(b) {
+  openDialog(`
+    <h3>รับเงิน ${esc(b.code)}</h3>
+    <p>${esc(b.name)}<br>ยอด <b class="total">${baht(b.amount)}</b></p>
+    <label class="option"><input type="radio" name="m" value="cash" checked> เงินสด</label>
+    <label class="option"><input type="radio" name="m" value="card"> บัตรเครดิต/เดบิต</label>
+    <label class="option"><input type="radio" name="m" value="qr"> สแกน QR ที่เคาน์เตอร์</label>`,
+    async fd => {
+      showLoading(true);
+      try {
+        await admin('updateBooking', { code: b.code, pay_status: 'paid', counter_method: fd.get('m') });
+        await loadBookings();
+        if (confirm('รับเงินเรียบร้อย ต้องการออกใบเสร็จเลยหรือไม่?'))
+          openReceiptDialog({ ...b, payStatus: 'paid' });
+      } catch (e) { alert(e.message); showLoading(false); }
+    });
+}
+
+function openReceiptDialog(b) {
+  openDialog(`
+    <h3>${b.receiptNo ? 'ออกสำเนาใบเสร็จ' : 'ออกใบเสร็จ'} ${esc(b.code)}</h3>
+    ${b.receiptNo ? `<p class="muted">เลขที่เดิม ${esc(b.receiptNo)} (จะพิมพ์คำว่า "สำเนา")</p>` : ''}
+    <label class="option"><input type="radio" name="t" value="paper" checked> พิมพ์กระดาษ</label>
+    <label class="option"><input type="radio" name="t" value="email"> ส่งอีเมล (PDF)</label>
+    <label>อีเมล (ถ้าเลือกส่งอีเมล)</label><input type="email" name="email" value="${esc(b.receiptEmail || '')}">`,
+    async fd => {
+      const type = fd.get('t'), email = (fd.get('email') || '').trim();
+      if (type === 'email' && !email) return alert('กรุณากรอกอีเมล');
+      showLoading(true, 'กำลังออกใบเสร็จ...');
+      try {
+        const r = await admin('issueReceipt', { code: b.code, type, email });
+        if (r.html) printHtml(r.html);
+        else alert('ส่งใบเสร็จทางอีเมลเรียบร้อย');
+        await loadBookings();
+      } catch (e) { alert(e.message); showLoading(false); }
+    });
+}
+
+function printHtml(html) {
+  const doc = $('printFrame').contentWindow.document;
+  doc.open(); doc.write(`<html><head><meta charset="UTF-8"></head><body>${html}</body></html>`); doc.close();
+  setTimeout(() => $('printFrame').contentWindow.print(), 300);
+}
+
+async function setStatus(data) {
+  if (!confirm('ยืนยันการทำรายการ?')) return;
+  showLoading(true);
+  try { await admin('updateBooking', data); await loadBookings(); }
+  catch (e) { alert(e.message); showLoading(false); }
+}
+
+$('scanBtn').onclick = async () => {
+  try {
+    const { value } = await liff.scanCodeV2();
+    if (!value) return;
+    const b = await apiGet('booking', { code: value.trim() });
+    const info = `${b.code}\n${b.name}\n${b.roomName}\n${b.checkIn} ถึง ${b.checkOut}\nการชำระ: ${PAY[b.payStatus]?.[0] || b.payStatus}`;
+    if (b.status !== 'confirmed') return alert(info + `\n\nไม่สามารถเช็คอินได้ (สถานะ: ${STATUS[b.status]?.[0]})`);
+    if (b.payStatus !== 'paid') alert('ลูกค้ายังไม่ได้ชำระเงินหรือยังไม่ได้ตรวจสลิป กรุณาตรวจสอบก่อน');
+    if (confirm(info + '\n\nยืนยันเช็คอิน?')) {
+      await admin('updateBooking', { code: b.code, status: 'checked_in' });
+      alert('เช็คอินเรียบร้อย');
+      loadBookings();
+    }
+  } catch (e) { alert(e.message); }
+};
+</script>
+</body>
+</html>
